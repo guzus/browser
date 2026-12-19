@@ -1,0 +1,164 @@
+// Element indices follow source order. Text ranges share one buffer, even
+// for deeply nested elements. All cursor boundaries fall on ASCII delimiters.
+#[derive(Drop)]
+pub struct Element {
+    pub tag: String,
+    pub id: String,
+    pub class: String,
+    pub href: String,
+    pub parent: Option<usize>,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Drop)]
+pub struct Page {
+    pub nodes: Vec<Element>,
+    pub text: String,
+}
+
+fn space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 12)
+}
+
+fn skip(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && space(b[i]) { i += 1; }
+    i
+}
+
+fn decode(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&#39;", "'").replace("&nbsp;", "\u{a0}").replace("&amp;", "&")
+}
+
+fn void(tag: &str) -> bool {
+    matches!(tag, "area" | "base" | "br" | "col" | "embed" | "hr" | "img" |
+        "input" | "link" | "meta" | "param" | "source" | "track" | "wbr")
+}
+
+fn attributes(s: &str, mut i: usize, node: &mut Element) -> usize {
+    let b = s.as_bytes();
+    let mut id = false;
+    let mut class = false;
+    let mut href = false;
+    while i < b.len() {
+        i = skip(b, i);
+        if i == b.len() { break; }
+        if b[i] == b'>' { return i + 1; }
+        if b[i] == b'/' || b[i] == b'=' { i += 1; continue; }
+        let key = i;
+        while i < b.len() && !space(b[i]) && !matches!(b[i], b'=' | b'>' | b'/') { i += 1; }
+        let name = s[key..i].to_ascii_lowercase();
+        i = skip(b, i);
+        let mut value = "";
+        if i < b.len() && b[i] == b'=' {
+            i = skip(b, i + 1);
+            if i < b.len() && (b[i] == b'"' || b[i] == 39) {
+                let quote = b[i];
+                i += 1;
+                let start = i;
+                while i < b.len() && b[i] != quote { i += 1; }
+                value = &s[start..i];
+                if i < b.len() { i += 1; }
+            } else {
+                let start = i;
+                while i < b.len() && !space(b[i]) && b[i] != b'>' { i += 1; }
+                value = &s[start..i];
+            }
+        }
+        match name.as_str() {
+            "id" if !id => { node.id = decode(value); id = true; }
+            "class" if !class => { node.class = decode(value); class = true; }
+            "href" if !href => { node.href = decode(value); href = true; }
+            _ => {}
+        }
+    }
+    i
+}
+
+fn close(page: &mut Page, stack: &mut Vec<usize>, depth: usize) {
+    while stack.len() > depth {
+        let index = stack.pop().unwrap();
+        page.nodes[index].end = page.text.len();
+    }
+}
+
+pub fn parse(s: &str) -> Result<Page, &'static str> {
+    let b = s.as_bytes();
+    if b.len() > 1048576 { return Err("input exceeds 1 MiB"); }
+    let mut page = Page { nodes: Vec::new(), text: String::new() };
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'<' || i + 1 == b.len() ||
+            !(b[i+1].is_ascii_alphabetic() || matches!(b[i+1], b'/' | b'!' | b'?')) {
+            let start = i;
+            i += 1;
+            while i < b.len() && b[i] != b'<' { i += 1; }
+            page.text.push_str(&decode(&s[start..i]));
+            continue;
+        }
+        if s[i..].starts_with("<!--") {
+            i += 4;
+            while i + 2 < b.len() && !(b[i] == b'-' && b[i+1] == b'-' && b[i+2] == b'>') { i += 1; }
+            i = (i + 3).min(b.len());
+            continue;
+        }
+        i += 1;
+        if b[i] == b'!' || b[i] == b'?' {
+            while i < b.len() && b[i] != b'>' { i += 1; }
+            if i < b.len() { i += 1; }
+            continue;
+        }
+        let closing = b[i] == b'/';
+        if closing { i += 1; }
+        let start = i;
+        while i < b.len() && !space(b[i]) && b[i] != b'/' && b[i] != b'>' { i += 1; }
+        let tag = s[start..i].to_ascii_lowercase();
+        if closing {
+            while i < b.len() && b[i] != b'>' { i += 1; }
+            if i < b.len() { i += 1; }
+            let mut k = stack.len();
+            while k > 0 {
+                k -= 1;
+                if page.nodes[stack[k]].tag == tag { close(&mut page, &mut stack, k); break; }
+            }
+            continue;
+        }
+        let mut node = Element { tag, id: String::new(), class: String::new(),
+            href: String::new(), parent: stack.last().copied(),
+            start: page.text.len(), end: page.text.len() };
+        i = attributes(s, i, &mut node);
+        let omitted = node.tag == "script" || node.tag == "style";
+        let text_only = node.tag == "title" || node.tag == "textarea";
+        if omitted || text_only {
+            // A literal '<' inside these elements does not open a child.
+            let marker = format!("</{}", node.tag);
+            let content = i;
+            let mut stop = b.len();
+            while i < b.len() {
+                let end = i + marker.len();
+                if b[i] == b'<' && end < b.len() && (b[end] == b'>' || space(b[end]) || b[end] == b'/')
+                    && b[i..end].eq_ignore_ascii_case(marker.as_bytes()) {
+                    stop = i;
+                    i = end;
+                    while i < b.len() && b[i] != b'>' { i += 1; }
+                    if i < b.len() { i += 1; }
+                    break;
+                }
+                i += 1;
+            }
+            if omitted { continue; }
+            page.text.push_str(&decode(&s[content..stop]));
+            node.end = page.text.len();
+        }
+        if page.nodes.len() >= 16384 { return Err("too many elements"); }
+        if !text_only && !void(&node.tag) {
+            if stack.len() >= 128 { return Err("nesting exceeds 128 elements"); }
+            stack.push(page.nodes.len());
+        }
+        page.nodes.push(node);
+    }
+    close(&mut page, &mut stack, 0);
+    Ok(page)
+}

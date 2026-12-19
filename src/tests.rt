@@ -1,0 +1,36 @@
+use crate::html::parse;
+use crate::snapshot::{json, valid};
+
+pub fn run() {
+    let page = parse("<DIV><A ID='go' class='one two' href='/a?x=1&amp;y=2'>Go <b>서울</b></A><br></div>").unwrap();
+    let expected = r#"[{"index":1,"parent":0,"tag":"a","id":"go","class":"one two","href":"/a?x=1&y=2","text":"Go 서울"}]"#;
+    assert!(json(&page, "A") == expected);
+    assert!(json(&page, "#go") == expected);
+    assert!(json(&page, ".two") == expected);
+    assert!(json(&page, ".tw") == "[]");
+    assert!(json(&page, "#GO") == "[]");
+    assert!(page.nodes[3].parent == Some(0));
+    assert!(valid(".some-name") && !valid(".") && !valid("a b") && !valid("a[href]"));
+
+    assert!(!valid("--typo") && !valid("123") && !valid("") && valid("#123"));
+    let plain = parse("<title>a &amp; b</title><textarea><a>ok</textarea>").unwrap();
+    assert!(plain.nodes.len() == 2 && plain.text == "a & b<a>ok");
+    assert!(plain.nodes[1].parent == None);
+    assert!(json(&parse("<p class='x&nbsp;y'>").unwrap(), ".x") == "[]");
+    let raw = parse("<!-- <a> --><script>foo</scripted><a></ScRiPt><style>x</style><p>1 < 2").unwrap();
+    assert!(raw.nodes.len() == 1 && raw.text == "1 < 2");
+    let broken = parse("<p><b>ok</p>after</x><!--unterminated").unwrap();
+    assert!(broken.nodes[1].end == 2 && broken.text == "okafter");
+    assert!(parse("<a href='>' href=second>").unwrap().nodes[0].href == ">");
+    assert!(json(&parse("").unwrap(), "") == "[]");
+    let escaped = parse("<p>\"\\\n&amp;lt;</p>").unwrap();
+    assert!(json(&escaped, "").ends_with(r#""text":"\"\\\u000a&lt;"}]"#));
+    let mut deep = String::new();
+    for _ in 0..128 { deep.push_str("<p>"); }
+    assert!(parse(&deep).is_ok());
+    deep.push_str("<p>");
+    assert!(parse(&deep).is_err());
+    let mut long = String::from("<a>");
+    for _ in 0..342 { long.push_str("한"); }
+    assert!(json(&parse(&long).unwrap(), "").ends_with("\"truncated\":true}]"));
+}
