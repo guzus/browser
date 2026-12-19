@@ -1,14 +1,5 @@
-# browser has moved to [neoopensource.com/r/browser](https://neoopensource.com/r/browser)
+# browser
 
-Visit **[browser on neoopensource](https://neoopensource.com/r/browser)** for the latest Rattle source, build instructions and development history. This GitHub repository is archived.
+An experimental headless browser for AI agents, written entirely in Rattle.
 
-```sh
-git clone https://git.neoopensource.com/browser.git
-```
-
-If you already cloned this GitHub repository, update your remote from inside the checkout.
-
-```sh
-git remote set-url origin https://git.neoopensource.com/browser.git
-git fetch origin
-```
+[View the source and follow development on neoopensource](https://neoopensource.com/r/browser).
